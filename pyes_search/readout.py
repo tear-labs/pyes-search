@@ -3,7 +3,7 @@
     yes_no      Answer only " Yes" or " No".  E = -log P(Yes) over {Yes, No}
                 (= softplus(l_No - l_Yes), the original energy)
     confidence  one digit 0..9 (certainly wrong .. certainly correct).
-                E = -log E[digit / 9]: lower energy for higher digits.
+                E = -log E[digit / 9]: ascent pushes toward higher numbers.
 
 Digits are their own tokens in Qwen's tokenizer, so the confidence cue ends in
 "Answer: " and the answer tokens are the bare digits.

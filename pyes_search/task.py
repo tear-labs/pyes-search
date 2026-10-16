@@ -1,8 +1,10 @@
-"""The fill-in-the-blank task record that every data source converts to.
+"""Normalized fill-in-the-blank decision task shared by every EBT data source.
 
 A task is one context (text, optionally with images), one template containing
-``<BLANK:name>`` markers, a finite list of options per blank, and, for labelled
-tasks, the correct option per blank.
+``<BLANK:name>`` markers, a finite declared candidate domain per blank, and, for
+supervised rows, the gold candidate per blank. Every data source in the training
+mix converts to this one record so the energy, descent, and training code never
+branch on where a task came from.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ BLANK = re.compile(r"<BLANK:([^>]+)>")
 
 
 class InvalidTask(ValueError):
-    """A task violates the fill contract and must not be evaluated."""
+    """A task violates the fill contract and must not enter training or eval."""
 
 
 @dataclass(frozen=True)

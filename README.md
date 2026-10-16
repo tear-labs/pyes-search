@@ -38,6 +38,7 @@ filled-in tail: the long shared prefix runs once per task and is cached.
 | `pyes_search/bp/solver.py` | loopy min-sum BP, exact MAP and OSD over small factor graphs |
 | `pyes_search/data/puzzles.py` | builds the synthetic logic puzzles (seating and Latin squares) |
 | `pyes_search/evaluate.py` | scores a task file with one method |
+| `forms/` | the two form sets from the paper (dev and held-out), with provenance; see `forms/README.md` |
 
 ## Run
 
@@ -45,6 +46,9 @@ filled-in tail: the long shared prefix runs once per task and is cached.
     python -m pyes_search.data.puzzles --out data
     python -m pyes_search.evaluate --model qwen3.5-9b --tasks data/coupled_heldout.jsonl \
         --method bp --rounds 1 --out results/9b-bp1
+
+The form sets need no build step: pass `--tasks forms/dev_forms.jsonl` or
+`--tasks forms/heldout_forms.jsonl`.
 
 Models: `qwen3.5-4b`, `qwen3.5-9b`, `qwen3.8-27b` (pinned revisions in `evaluate.py`). Or on a Modal
 GPU: `modal run modal_app.py --action eval --args "..."`. Tests: `modal run modal_app.py` (CPU, tiny

@@ -15,9 +15,11 @@ Scoring another fill therefore only runs its short tail.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 
 import torch
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 
 from pyes_search import flex
 from pyes_search.cache import CachedVerifier, Forest, Rows
@@ -36,6 +38,7 @@ class PrefixState:
     layers: list[LayerState]
     tails: torch.Tensor  # (T,) last RoPE position of each prefix
     cu: torch.Tensor  # (T + 1,)
+    last_hidden: torch.Tensor | None = None  # (T, d) normed hidden of each prefix's last token
 
 
 class QwenCachedVerifier(CachedVerifier):
@@ -44,11 +47,13 @@ class QwenCachedVerifier(CachedVerifier):
         model,
         tokenizer,
         *,
+        checkpoint_prefix: bool = True,
         readout: Readout = YES_NO,
     ) -> None:
         from transformers.models.qwen3_5 import modeling_qwen3_5 as mq
 
         self.mq = mq
+        self.model = model
         self.body = model.model
         self.lm = model.model.language_model
         self.embedding = model.get_input_embeddings()
@@ -65,6 +70,8 @@ class QwenCachedVerifier(CachedVerifier):
         self._answer = torch.tensor(ids, dtype=torch.long)
         self._head = head
         self.image_token = tokenizer.convert_tokens_to_ids("<|image_pad|>")
+        self.pad_id = tokenizer.pad_token_id
+        self.checkpoint_prefix = checkpoint_prefix
 
     def answer_rows(self) -> torch.Tensor:
         return self._head.weight.index_select(0, self._answer.to(self._head.weight.device))
@@ -113,10 +120,15 @@ class QwenCachedVerifier(CachedVerifier):
         mask = flex.prefix_mask(forest.cu, h.shape[1])
         layers = []
         for layer in self.lm.layers[: self.lm.config.num_hidden_layers]:
-            h, a, b = self._prefix_layer(layer, forest, cos, sin, mask, h)
+            fn = partial(self._prefix_layer, layer, forest, cos, sin, mask)
+            if self.checkpoint_prefix and torch.is_grad_enabled():
+                h, a, b = checkpoint(fn, h, use_reentrant=False)
+            else:
+                h, a, b = fn(h)
             kind = "gdn" if hasattr(layer, "linear_attn") else "attn"
             layers.append(LayerState(kind, a, b))
-        return PrefixState(layers=layers, tails=tails, cu=forest.cu)
+        last_hidden = self.lm.norm(h[0, forest.cu[1:] - 1])
+        return PrefixState(layers=layers, tails=tails, cu=forest.cu, last_hidden=last_hidden)
 
     def _prefix_layer(self, layer, forest: Forest, cos, sin, mask, h):
         x = layer.input_layernorm(h)

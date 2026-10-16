@@ -1,7 +1,8 @@
 """Simple local search over complete fills, every move checked by an exact read.
 
-* random changes (``kind="mixed"``): each round, read ``moves`` random unread one- and
-  two-blank changes of the current fill and move to the best if it lowers the energy;
+* ``random`` moves: each round, read ``moves`` random unread changes of each chain's
+  current fill (``kind="single"``: one blank; ``"pair"``: two blanks; ``"mixed"``:
+  both) and move to the best if it lowers the energy;
 * coupled flips (``kind="cascade"``): flip one blank at random, read every option of
   every other blank with the flip held (how the others react), then read the flip
   plus the follow-ups it triggers. ``moves`` = flips per round.
@@ -12,6 +13,7 @@ The answer is the lowest-energy fill ever read, so it is never worse than the st
 from __future__ import annotations
 
 import itertools
+import math
 import random
 from dataclasses import dataclass
 
@@ -20,23 +22,30 @@ from dataclasses import dataclass
 class LocalSearch:
     rounds: int = 8
     moves: int = 4  # random moves: exact reads per chain per round; cascade: flips per round
-    kind: str = "mixed"  # mixed | cascade
+    kind: str = "mixed"  # single | pair | mixed | cascade
+    accept: str = "greedy"  # greedy | anneal
+    t0: float = 1.0
+    t1: float = 0.05
+    starts: int = 1
+    seed: int = 0
 
 
-def proposals(block, sizes) -> list[tuple[int, ...]]:
-    """All one-blank changes of ``block``, then all two-blank changes."""
+def proposals(block, sizes, *, kind: str) -> list[tuple[int, ...]]:
+    """All single-blank and/or two-blank changes of ``block``."""
 
     block = tuple(block)
     out = []
-    for i, n in enumerate(sizes):
-        out += [block[:i] + (c,) + block[i + 1 :] for c in range(n) if c != block[i]]
-    for i, j in itertools.combinations(range(len(sizes)), 2):
-        for a in range(sizes[i]):
-            for b in range(sizes[j]):
-                if a != block[i] and b != block[j]:
-                    other = list(block)
-                    other[i], other[j] = a, b
-                    out.append(tuple(other))
+    if kind in ("single", "mixed"):
+        for i, n in enumerate(sizes):
+            out += [block[:i] + (c,) + block[i + 1 :] for c in range(n) if c != block[i]]
+    if kind in ("pair", "mixed"):
+        for i, j in itertools.combinations(range(len(sizes)), 2):
+            for a in range(sizes[i]):
+                for b in range(sizes[j]):
+                    if a != block[i] and b != block[j]:
+                        other = list(block)
+                        other[i], other[j] = a, b
+                        out.append(tuple(other))
     return out
 
 
@@ -120,24 +129,23 @@ def _read_new(pairs, chains, plans, scored, score):
 def run_local(spec: LocalSearch, plans, scored, score) -> None:
     """Local search for every task; adds every read to ``scored`` in place."""
 
-    if spec.kind not in ("mixed", "cascade"):
-        raise ValueError(f"unknown kind {spec.kind!r}")
-    rng = random.Random(0)
-    chains = []  # [task, current fill, current energy]: one chain per task, from its best fill
+    rng = random.Random(spec.seed)
+    chains = []  # [task, current fill, current energy]
     for t, table in enumerate(scored):
-        block = sorted(table, key=table.get)[0]
-        chains.append([t, block, table[block]])
-    for _ in range(spec.rounds):
+        for block in sorted(table, key=table.get)[: spec.starts]:
+            chains.append([t, block, table[block]])
+    for round_index in range(spec.rounds):
+        temperature = spec.t0 * (spec.t1 / spec.t0) ** (round_index / max(spec.rounds - 1, 1))
         if spec.kind == "cascade":
             looked, owner = _cascade_round(spec, chains, plans, scored, score, rng)
             if not looked:
                 break
-            _accept(chains, scored, looked, owner)
+            _accept(spec, chains, scored, looked, owner, temperature, rng)
             continue
         reads, owner = [], []
         for c, (t, block, _) in enumerate(chains):
             sizes = [f.candidates for f in plans[t][0].fields]
-            options = [o for o in proposals(block, sizes) if o not in scored[t]]
+            options = [o for o in proposals(block, sizes, kind=spec.kind) if o not in scored[t]]
             rng.shuffle(options)
             chosen = list(dict.fromkeys(options[: spec.moves]))
             reads += [(t, o) for o in chosen]
@@ -147,11 +155,11 @@ def run_local(spec: LocalSearch, plans, scored, score) -> None:
         values = score([(plans[t][0], o) for t, o in reads])
         for (t, o), e in zip(reads, values, strict=True):
             scored[t][o] = e
-        _accept(chains, scored, reads, owner)
+        _accept(spec, chains, scored, reads, owner, temperature, rng)
 
 
-def _accept(chains, scored, looked, owner) -> None:
-    """Move each chain to the best fill it looked at this round, if that lowers its energy."""
+def _accept(spec, chains, scored, looked, owner, temperature, rng) -> None:
+    """Move each chain to the best fill it looked at this round (greedy or annealed)."""
 
     best_per_chain: dict[int, tuple[float, tuple[int, ...]]] = {}
     for c, (t, o) in zip(owner, looked, strict=True):
@@ -160,5 +168,6 @@ def _accept(chains, scored, looked, owner) -> None:
             best_per_chain[c] = (e, o)
     for c, (e, o) in best_per_chain.items():
         current = chains[c][2]
-        if e < current:
+        if e < current or (spec.accept == "anneal"
+                           and rng.random() < math.exp(-(e - current) / temperature)):
             chains[c][1], chains[c][2] = o, e

@@ -7,7 +7,7 @@ complete fills, so every step is checked by the model:
               small beam of complete fills, read exactly;
 * ``random``  rounds of random single-blank switches of the current best fill,
               each read exactly; move when the energy falls;
-* ``bp``      belief propagation (BP) steps from exact single and pair reads (see ``bp_step``);
+* ``bp``      soft BP steps from exact single and pair reads (see ``bp_step``);
 * ``local``   random single and two-blank changes (see :mod:`pyes_search.local`);
 * ``flips``   coupled flips: flip a blank, read how the others react, follow up;
 * ``bp+local`` one BP step, then ``local``.
@@ -38,6 +38,10 @@ class Decision:
     block: tuple[int, ...]  # chosen option index per blank
     energy: float  # -log P(Yes) of that fill
     shortlist: tuple[tuple[tuple[int, ...], float], ...]  # every fill read, with its energy
+
+    @property
+    def p_yes(self) -> float:
+        return math.exp(-self.energy)
 
 
 # ------------------------------------------------------------------------- reads
@@ -120,7 +124,7 @@ def search(
     """Decide every task in ``layouts`` with one prefix pass per task.
 
     ``method``: ``"pyes"`` (one read), ``"random"`` (``rounds`` rounds of ``moves``
-    random single-blank switches), ``"bp"`` (``rounds`` BP steps, pair reads
+    random single-blank switches), ``"bp"`` (``rounds`` soft BP steps, pair reads
     over each blank's ``bp_k`` best options, BP at ``bp_temperature``), ``"local"``
     (``rounds`` rounds of ``moves`` random single- and two-blank changes),
     ``"flips"`` (``rounds`` rounds of ``moves`` coupled flips) or ``"bp+local"``.
@@ -223,13 +227,13 @@ def _switch(block, changes):
 
 
 def bp_step(plans, scored, active, score, *, k: int, temperature: float, osd_shortlist=4):
-    """One BP step for every active task. Returns the tasks whose best energy fell.
+    """One soft BP step for every active task. Returns the tasks whose best energy fell.
 
     Around each task's best fill (energy E0):
       unary  u_i(c)     = E(blank i -> c) - E0                     (exact reads)
       pairs  psi_ij(a,b) = E(i -> a, j -> b) - E0 - u_i(a) - u_j(b)  (exact reads over
                                                                   each blank's k best)
-    Loopy min-sum BP over these factors moves every blank's belief at once. The
+    Loopy soft min-sum BP over these factors moves every blank's belief at once. The
     BP fill, the exact optimum of the small factor model and a few runner-up fills are
     read exactly; the anchor only moves if the real energy falls. With two blanks and
     every pair read, the factor model is the exact energy surface.

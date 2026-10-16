@@ -1,4 +1,4 @@
-"""Shared toy tokenizer and task for the tests."""
+"""Shared toy tokenizer and task for the JEV-EBT tests."""
 
 from __future__ import annotations
 

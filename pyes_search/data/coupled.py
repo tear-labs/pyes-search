@@ -1,12 +1,12 @@
 """Strongly coupled fill tasks with exact, unique joint solutions.
 
-Each task has several blanks whose correct values depend on each other: at
-least one blank is ambiguous when judged with the others unknown. Uniqueness of
+Each task has several blanks whose correct values are determined only jointly:
+any single blank, judged with the others unknown, is ambiguous. Uniqueness of
 the full solution is verified by brute force, so every label is exact.
 
 * Latin squares: a 4x4 grid (rows/columns each contain 1-4 once) with k cells
-  blanked; at least one blanked cell is ambiguous on its own, and the completion
-  is unique.
+  blanked; the givens leave each blanked cell individually ambiguous but the
+  completion unique.
 * Seating puzzles: N people in seats 1..N with relational clues; one blank per
   person (their seat); clues are added until exactly one arrangement remains.
 """
@@ -91,6 +91,8 @@ def _clue_holds(clue, seat) -> bool:
         return abs(seat[a] - seat[b]) != 1
     if kind == "not_end":
         return seat[a] not in (1, b)
+    if kind == "at":
+        return seat[a] == b
     raise ValueError(kind)
 
 
@@ -101,6 +103,7 @@ def _render(clue, n) -> str:
         "adjacent": f"{a} sits next to {b}.",
         "not_adjacent": f"{a} does not sit next to {b}.",
         "not_end": f"{a} does not sit in an end seat (1 or {n}).",
+        "at": f"{a} sits in seat {b}.",
     }[kind]
 
 
@@ -125,6 +128,9 @@ def seating_job(rng: random.Random) -> dict | None:
         if len(arrangements) == 1:
             break
     if len(arrangements) != 1 or len(clues) < 3:
+        return None
+    # Coupling: no single clue pins a person's seat outright.
+    if any(k == "at" for k, _, _ in clues):
         return None
     state = (f"{n} people sit in a row of seats numbered 1 to {n} (one per seat).\nClues:\n"
              + "\n".join(f"- {_render(c, n)}" for c in clues))

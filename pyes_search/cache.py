@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import torch
+import torch.nn.functional as F
 
 from pyes_search.layout import TaskLayout
 from pyes_search.readout import YES_NO, Readout
@@ -40,10 +41,14 @@ class Forest:
     conv_index: torch.Tensor  # (Lp, K) causal-conv source per tap (Lp = zero row)
     vision: dict | None
 
+    @property
+    def lengths(self) -> list[int]:
+        return [len(x.ids[: x.prefix_len]) for x in self.tasks]
+
 
 @dataclass
 class Rows:
-    """Suffix rows (right-padded) plus, per blank, where its option tokens go."""
+    """Suffix rows (right-padded) plus the slot interface used by descent."""
 
     layouts: tuple[TaskLayout, ...]
     forest: Forest
@@ -209,7 +214,7 @@ class CachedVerifier:
         return embeds.index_put((rows.dst_row, rows.dst_position), mixed.to(embeds.dtype))
 
     def lookup(self, ids: torch.Tensor) -> torch.Tensor:
-        """Embedding rows for ``ids``."""
+        """Embedding rows for ``ids`` (overridden by vocab-sharded backends)."""
 
         return self.embedding.weight.index_select(0, ids)
 

@@ -1,4 +1,4 @@
-"""Hugging Face plumbing: load the frozen model, and encode tasks into layouts."""
+"""Hugging Face plumbing: model, tokenizer/processor encoders, and master weights."""
 
 from __future__ import annotations
 
@@ -10,13 +10,15 @@ from pyes_search.readout import YES_NO, Readout
 from pyes_search.layout import GLOBAL_VERIFIER, IMAGE_PLACEHOLDER, TaskLayout, build_layout
 from pyes_search.task import FillTask
 
-#: Images are downscaled to at most this many pixels (aspect preserved) before
-#: the processor sees them.
+#: Images are downscaled to at most this many pixels (aspect preserved), as in
+#: the csa-distill cohorts (448 x 448), before the processor sees them.
 MAX_PIXELS = 448 * 448
 
 
-#: ``tf32``: fp32 weights and activations with TF32 tensor-core matmuls;
-#: ``bf16``: bfloat16 weights (used for every number in the post).
+#: ``tf32``: fp32 weights and activations with TF32 tensor-core matmuls. Required
+#: for training: the finite-difference Hessian-vector product is noise in bf16
+#: (corr 0.16-0.85 with the fp32 truth) and accurate in TF32 (corr 0.998 at
+#: eps=0.3); see docs/JEV_EBT.md "Precision".
 PRECISIONS = {"tf32": torch.float32, "bf16": torch.bfloat16}
 
 
@@ -44,7 +46,9 @@ def load(
     model = AutoModelForImageTextToText.from_pretrained(
         model_id, revision=revision, dtype=dtype, attn_implementation=attn
     ).to(device)
-    model.requires_grad_(False)  # frozen: search only reads the model
+    for name, parameter in model.named_parameters():
+        # Frozen vision tower (as in csa-distill); everything else trains.
+        parameter.requires_grad_("visual" not in name)
     return model, processor
 
 

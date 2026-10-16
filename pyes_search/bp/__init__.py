@@ -1,4 +1,4 @@
-"""Loopy min-sum belief propagation over small factor graphs."""
+"""Soft loopy min-sum BP over small factor tables."""
 
 from pyes_search.bp.solver import (  # noqa: F401
     BPResult,

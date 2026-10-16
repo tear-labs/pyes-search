@@ -1,9 +1,9 @@
-"""The public logic-puzzle benchmark: 4x4 Latin squares and seating puzzles.
+"""The public coupled-puzzle benchmark: 4x4 Latin squares and seating puzzles.
 
     python -m pyes_search.data.puzzles --out data/
 
-Every puzzle has a unique joint solution (verified by brute force), and at least
-one blank is ambiguous on its own. 30,000 jobs are generated with seed 53; a fixed
+Every puzzle has a unique joint solution (verified by brute force) and every
+blank is ambiguous on its own. 30,000 jobs are generated with seed 53; a fixed
 6% (by hash of the job index) is held out. ``coupled_heldout.jsonl`` is the set
 reported in the write-up.
 """

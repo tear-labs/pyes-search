@@ -1,24 +1,33 @@
-"""The verification prompt and its fixed-width token layout.
+"""Whole-block verifier prompt and its fixed-width token layout.
 
-The prompt is: the context, the declared options for every blank (placed before
-the answer so they belong to the shared, cached prefix), the completed form
-inside ``<filled>``, then one Yes/No verification question.
+The prompt follows the restricted-token ``P(Yes)`` ascent prompt
+(``experiments/restricted_token_pyes.py`` on ``exp/restricted-token-pyes``): context,
+the declared domains (moved before the fill so they belong to the shared prefix),
+the completed template inside ``<filled>``, then one global Yes/No verifier.
+Two changes make every task eligible instead of only the fixed-width ones:
 
-* The prompt is tokenized segment by segment (fixed text, then each blank on its
-  own), so an option's tokens never depend on its neighbours.
-* Every blank occupies ``W`` positions, the longest option's token count; shorter
-  options are right-padded with ``pad_id`` inside the blank. All answers to a
-  task therefore share one layout and differ only in the blank positions.
+* the prompt is tokenized segment by segment (fixed text, then each blank on its
+  own), so a candidate's tokens never depend on its neighbours;
+* every blank occupies ``W`` positions, the longest candidate's token count, and
+  shorter candidates are right-padded with ``pad_id`` inside the blank.
+
+The hard (one-hot) energy is defined on exactly this layout, so the relaxed
+energy used by descent and the discrete energy used for selection agree at
+every vertex of the candidate simplex.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from pyes_search.readout import YES_NO, Readout
 from pyes_search.task import BLANK, FillTask
+
+#: The single-token answers read after the verifier question (leading space
+#: matters: these are the tokenizer's " Yes" / " No" pieces).
+ANSWER_PAIR = YES_NO.tokens
 
 GLOBAL_VERIFIER = (
     "Verification: Is the entire completed fill correct for every blank, "
@@ -41,7 +50,6 @@ def prompt_segments(
     # Everything before the first blank (context, images, declared domains) is the
     # shared prefix that every relaxed/hard row of a task reuses (tree packing).
     prefix = (
-        # The outer tag is only a delimiter; it is kept as-is because the reported numbers used it.
         f"<jev_joint>\n<context>\n{images}{task.context}\n</context>\n"
         f"<domains>{json.dumps(schema, ensure_ascii=False, separators=(',', ':'))}</domains>\n"
         "<filled>\n"
@@ -63,6 +71,12 @@ def prompt_segments(
     segments.append(("text", suffix))
     return [(kind, value) for kind, value in segments if kind == "blank" or value]
 
+
+def render_prompt(task: FillTask, block: Sequence[int]) -> str:
+    """Hard prompt text for one assignment (debugging and parity checks)."""
+
+    values = task.values(block)
+    return "".join(values[v] if kind == "blank" else v for kind, v in prompt_segments(task))
 
 
 @dataclass(frozen=True)
@@ -96,6 +110,15 @@ class TaskLayout:
         """Tokens before the first blank: shared by every row of this task."""
 
         return min(occurrence[0] for field in self.fields for occurrence in field.positions)
+
+    def hard_ids(self, block: Sequence[int]) -> tuple[int, ...]:
+        ids = list(self.ids)
+        for field, choice in zip(self.fields, block, strict=True):
+            tokens = field.candidate_tokens[int(choice)]
+            for occurrence in field.positions:
+                for position, token in zip(occurrence, tokens, strict=True):
+                    ids[position] = token
+        return tuple(ids)
 
 
 class LayoutTooLong(ValueError):

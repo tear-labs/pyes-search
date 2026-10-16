@@ -1,5 +1,4 @@
-"""Loopy min-sum belief propagation over small factor graphs, with exact and
-ordered-statistics (OSD) candidate search."""
+"""Full-domain min-sum BP over target-centered normalized-claim hyperfactors."""
 
 from __future__ import annotations
 
@@ -7,6 +6,7 @@ import itertools
 import math
 from dataclasses import dataclass
 
+from .tropical import TropicalPairFactor
 
 
 @dataclass(frozen=True)
@@ -66,6 +66,8 @@ def _soft_min(values, temperature: float) -> float:
 
 
 def _factor_value(factor, local) -> float:
+    if isinstance(factor, TropicalPairFactor):
+        return factor.energy(*local)
     try:
         index = factor.assignments.index(local)
     except ValueError as exc:
@@ -92,11 +94,20 @@ def exact_factor_map(domains, factors, *, max_assignments: int = 65_536):
     assignments = math.prod(len(domain) for domain in domains)
     if assignments > max_assignments:
         return None
-    lookups = tuple(dict(zip(factor.assignments, factor.energies, strict=True)) for factor in factors)
+    lookups = tuple(
+        None
+        if isinstance(factor, TropicalPairFactor)
+        else dict(zip(factor.assignments, factor.energies, strict=True))
+        for factor in factors
+    )
 
     def energy(block):
         return sum(
-            lookup[tuple(block[variable] for variable in factor.scope)]
+            (
+                factor.energy(*(block[variable] for variable in factor.scope))
+                if lookup is None
+                else lookup[tuple(block[variable] for variable in factor.scope)]
+            )
             for factor, lookup in zip(factors, lookups, strict=True)
         )
 
@@ -240,14 +251,91 @@ def _validate(domains, factors):
             not 0 <= variable < len(domains) for variable in factor.scope
         ):
             raise ValueError("hyperfactor scope is out of range")
-        expected = tuple(
-            itertools.product(*(domains[variable] for variable in factor.scope))
-        )
-        if factor.assignments != expected:
-            raise ValueError("hyperfactor table must contain its full Cartesian domain")
-        if any(not math.isfinite(value) for value in factor.energies):
-            raise ValueError("hyperfactor energies must be finite")
+        if isinstance(factor, TropicalPairFactor):
+            left, right = factor.scope
+            if len(factor.left) != len(domains[left]) or len(factor.right) != len(
+                domains[right]
+            ):
+                raise ValueError("tropical factor shape differs from BP domains")
+        else:
+            expected = tuple(
+                itertools.product(*(domains[variable] for variable in factor.scope))
+            )
+            if factor.assignments != expected:
+                raise ValueError("hyperfactor table must contain its full Cartesian domain")
+            if any(not math.isfinite(value) for value in factor.energies):
+                raise ValueError("hyperfactor energies must be finite")
     return domains, factors
+
+
+def _soft_residual_correction(base, pairs, temperature):
+    """Add non-positive sparse energy corrections to an implicit soft factor."""
+
+    if not pairs:
+        return base
+    floor = min([base, *(energy + delta for energy, delta in pairs)])
+    total = math.exp(-(base - floor) / temperature)
+    for energy, delta in pairs:
+        total += math.exp(-(energy + delta - floor) / temperature)
+        total -= math.exp(-(energy - floor) / temperature)
+    if total <= 0 or not math.isfinite(total):
+        raise ValueError("invalid sparse-residual soft message")
+    return floor - temperature * math.log(total)
+
+
+def _tropical_message(factor, position, incoming, temperature):
+    """Return one implicit pair-factor message in ``O(kr+s)``."""
+
+    if position == 0:
+        destination, source = factor.left, factor.right
+        exceptions = {}
+        for a, b, delta in factor.residual:
+            exceptions.setdefault(a, []).append((a, b, delta))
+    elif position == 1:
+        destination, source = factor.right, factor.left
+        exceptions = {}
+        for a, b, delta in factor.residual:
+            exceptions.setdefault(b, []).append((a, b, delta))
+    else:
+        raise ValueError("tropical pair message position must be zero or one")
+    rank = factor.rank
+    reduced = tuple(
+        _soft_min(
+            [source[value][mode] + incoming[value] for value in range(len(source))],
+            temperature,
+        )
+        for mode in range(rank)
+    )
+    raw = []
+    for value, row in enumerate(destination):
+        base = _soft_min(
+            [row[mode] + reduced[mode] for mode in range(rank)], temperature
+        )
+        corrections = []
+        for a, b, delta in exceptions.get(value, ()):
+            if position == 0:
+                pair_energy = _soft_min(
+                    [
+                        factor.left[a][mode] + factor.right[b][mode]
+                        for mode in range(rank)
+                    ],
+                    temperature,
+                ) + incoming[b]
+            else:
+                pair_energy = _soft_min(
+                    [
+                        factor.left[a][mode] + factor.right[b][mode]
+                        for mode in range(rank)
+                    ],
+                    temperature,
+                ) + incoming[a]
+            corrections.append((pair_energy, delta))
+        if temperature == 0:
+            base = min([base, *(energy + delta for energy, delta in corrections)])
+        else:
+            base = _soft_residual_correction(base, corrections, temperature)
+        raw.append(base)
+    return raw
 
 
 def loopy_min_sum(
@@ -258,18 +346,22 @@ def loopy_min_sum(
     damping: float = 0.25,
     tolerance: float = 1e-8,
     temperature: float = 0.0,
+    temperature_schedule=(),
 ) -> BPResult:
-    """Synchronous damped min-sum; ``temperature > 0`` softens the min (soft-min)."""
+    """Synchronous min-sum with optional carried-state temperature annealing."""
 
     domains, factors = _validate(domains, factors)
+    schedule = tuple(float(value) for value in temperature_schedule)
     if (
         iterations < 1
         or not 0 <= damping < 1
         or tolerance <= 0
         or not math.isfinite(temperature)
         or temperature < 0
+        or len(schedule) > iterations
+        or any(not math.isfinite(value) or value < 0 for value in schedule)
     ):
-        raise ValueError("invalid BP iteration, damping, tolerance, or temperature")
+        raise ValueError("invalid BP iteration, damping, tolerance, or temperature schedule")
     incident = [[] for _ in domains]
     for factor_index, factor in enumerate(factors):
         for variable in factor.scope:
@@ -282,60 +374,74 @@ def loopy_min_sum(
     }
     residual = 0.0
     used = 0
-    stage_temperature = float(temperature)
-    for _ in range(iterations):
-        variable_messages = {}
-        for variable, factor_indices in enumerate(incident):
-            for destination in factor_indices:
-                variable_messages[(variable, destination)] = tuple(
-                    sum(
-                        factor_messages[(source, variable)][value]
-                        for source in factor_indices
-                        if source != destination
-                    )
-                    for value in domains[variable]
-                )
-
-        updated = {}
-        residual = 0.0
-        for factor_index, factor in enumerate(factors):
-            for position, variable in enumerate(factor.scope):
-                raw = []
-                for value in domains[variable]:
-                    choices = []
-                    for assignment, energy in zip(
-                        factor.assignments, factor.energies, strict=True
-                    ):
-                        if assignment[position] != value:
-                            continue
-                        choices.append(
-                            energy
-                            + sum(
-                                variable_messages[(other, factor_index)][
-                                    assignment[other_pos]
-                                ]
-                                for other_pos, other in enumerate(factor.scope)
-                                if other != variable
-                            )
+    temperatures = schedule or (float(temperature),)
+    base, remainder = divmod(iterations, len(temperatures))
+    stage_limits = tuple(base + int(index < remainder) for index in range(len(temperatures)))
+    for stage_temperature, stage_limit in zip(temperatures, stage_limits, strict=True):
+        for _ in range(stage_limit):
+            variable_messages = {}
+            for variable, factor_indices in enumerate(incident):
+                for destination in factor_indices:
+                    variable_messages[(variable, destination)] = tuple(
+                        sum(
+                            factor_messages[(source, variable)][value]
+                            for source in factor_indices
+                            if source != destination
                         )
-                    raw.append(_soft_min(choices, stage_temperature))
-                proposed = _normalize(raw)
-                previous = factor_messages[(factor_index, variable)]
-                damped = _normalize(
-                    tuple(
-                        damping * old + (1 - damping) * new
-                        for old, new in zip(previous, proposed, strict=True)
+                        for value in domains[variable]
                     )
-                )
-                residual = max(
-                    residual,
-                    max(abs(new - old) for new, old in zip(damped, previous, strict=True)),
-                )
-                updated[(factor_index, variable)] = damped
-        factor_messages = updated
-        used += 1
-        if residual < tolerance:
-            break
+
+            updated = {}
+            residual = 0.0
+            for factor_index, factor in enumerate(factors):
+                for position, variable in enumerate(factor.scope):
+                    if isinstance(factor, TropicalPairFactor):
+                        other = factor.scope[1 - position]
+                        raw = _tropical_message(
+                            factor,
+                            position,
+                            variable_messages[(other, factor_index)],
+                            stage_temperature,
+                        )
+                    else:
+                        raw = []
+                        for value in domains[variable]:
+                            choices = []
+                            for assignment, energy in zip(
+                                factor.assignments, factor.energies, strict=True
+                            ):
+                                if assignment[position] != value:
+                                    continue
+                                choices.append(
+                                    energy
+                                    + sum(
+                                        variable_messages[(other, factor_index)][
+                                            assignment[other_pos]
+                                        ]
+                                        for other_pos, other in enumerate(factor.scope)
+                                        if other != variable
+                                    )
+                                )
+                            raw.append(_soft_min(choices, stage_temperature))
+                    proposed = _normalize(raw)
+                    previous = factor_messages[(factor_index, variable)]
+                    damped = _normalize(
+                        tuple(
+                            damping * old + (1 - damping) * new
+                            for old, new in zip(previous, proposed, strict=True)
+                        )
+                    )
+                    residual = max(
+                        residual,
+                        max(abs(new - old) for new, old in zip(damped, previous, strict=True)),
+                    )
+                    updated[(factor_index, variable)] = damped
+            factor_messages = updated
+            used += 1
+            # Convergence at an intermediate temperature advances to the next
+            # stage instead of terminating the anneal before hard min-sum.
+            if residual < tolerance:
+                break
 
     beliefs = tuple(
         _normalize(

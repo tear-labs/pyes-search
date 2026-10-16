@@ -1,6 +1,7 @@
 """A tiny attention-only causal LM implementing the cached-verifier contract.
 
-CPU/float64: used by the tests to check energies and search without a GPU.
+CPU/float64, twice differentiable: used by the tests of both jevtts and
+bplearn.ebt to check energies, descent, decoding and adapters without a GPU.
 """
 
 from __future__ import annotations
@@ -79,6 +80,15 @@ class TinyCached(CachedVerifier):
 
         x, _ = self._layers(x, keys_fn)
         return x[torch.arange(bsz), rows.suffix_len - 1]
+
+    def plain_energy(self, ids):
+        ids = torch.tensor([ids])
+        length = ids.shape[1]
+        causal = torch.ones(length, length, dtype=torch.bool).tril()[None]
+        x = self.embedding(ids) + self.net["position"](torch.arange(length))[None]
+        x, _ = self._layers(x, lambda i, k, v: (k, v, causal))
+        margin = x[0, -1] @ self.answer_rows().T
+        return torch.nn.functional.softplus(-(margin[0] - margin[1]))
 
 
 def tiny(seed=0):

@@ -99,6 +99,7 @@ def main(argv=None) -> None:
 
     model_id, revision = MODELS[args.model]
     model, processor = load(model_id, revision, device="cuda")
+    model.requires_grad_(False)
     verifier = QwenCachedVerifier(model, processor.tokenizer, readout=READOUTS[args.readout])
     layout_fn = make_layout(processor, 8192, readout=READOUTS[args.readout])
     tasks = read_jsonl(args.tasks)

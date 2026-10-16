@@ -7,7 +7,8 @@ Two block-sparse masks cover every first-order attention call:
   causal attention over the row's own suffix (keys laid out as
   ``[prefix padded to Pmax | suffix]``).
 
-Scores are never materialized.
+Scores are never materialized. FlexAttention has no double backward, so the
+single exact second-order descent step uses plain matmul attention instead.
 """
 
 from __future__ import annotations
@@ -23,7 +24,8 @@ def _flex():
     if _compiled is None:
         import torch._dynamo
 
-        # Shapes vary per batch; past the default limit of 8 recompiles, dynamo
+        # Shapes vary per batch and grad mode flips between the cached prefix
+        # (no grad at decode) and training; past the default limit of 8, dynamo
         # silently falls back to eager flex (slow, memory-hungry).
         torch._dynamo.config.recompile_limit = 256
         torch._dynamo.config.accumulated_recompile_limit = 4096
