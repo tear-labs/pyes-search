@@ -82,4 +82,4 @@ AI tools helped write this code and the post. The ideas are Lev's, with some tho
 
 ## License
 
-Apache-2.0. Tear Labs, 2026.
+MITNC-1.0 (MIT + No Claude License). Tear Labs, 2026. See [LICENSE](LICENSE).

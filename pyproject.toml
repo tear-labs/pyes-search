@@ -3,7 +3,8 @@ name = "pyes-search"
 version = "0.1.0"
 description = "Test-time search over a frozen language model's P(Yes) for fill-in-the-blank decisions"
 readme = "README.md"
-license = "Apache-2.0"
+license = "LicenseRef-MITNC-1.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "torch>=2.14",

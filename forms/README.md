@@ -60,4 +60,4 @@ The 41 tasks whose source is `claim/spreadsheetbench` in `dev_forms.jsonl` are d
 [SpreadsheetBench](https://github.com/RUCKBReasoning/SpreadsheetBench/tree/49b73a94775fb489063f60ca1865e3a650079a79)
 (verified archive on [Hugging Face](https://huggingface.co/datasets/KAKA22/SpreadsheetBench/tree/ab0b742b0fc95b946f212d80ac7771b5531272e4))
 and are distributed under its license, CC BY-SA 4.0. Everything else in this directory is
-covered by the repository's Apache 2.0 license.
+covered by the repository's MITNC-1.0 license.
